@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Fruit Slash X - By Ashish</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;background:#071629;color:white;font-family:Arial;touch-action:none}
+canvas{width:100vw;height:100dvh;display:block;touch-action:none}
+#hud{position:fixed;top:12px;left:12px;right:12px;display:flex;justify-content:space-between;pointer-events:none;z-index:2}
+.panel{background:#071629c9;border:1px solid #ffffff55;padding:10px 14px;border-radius:12px;font-weight:bold}
+.screen{position:fixed;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;text-align:center;background:#07162988}
+.box{width:min(90%,380px);padding:28px 20px;background:#08182bcc;border:1px solid #8bdcff66;border-radius:22px;box-shadow:0 10px 40px #0008}
+h1{font-size:35px;color:#ffd34e;letter-spacing:2px;margin:0 0 8px}
+.by{letter-spacing:5px;color:#9edfff;margin-bottom:25px}
+button{padding:15px 30px;border:0;border-radius:13px;background:linear-gradient(120deg,#ffe16b,#ff941b);font-size:20px;font-weight:900;color:#281700}
+.note{font-size:13px;color:#c1d6e9;line-height:1.8;margin-top:18px}
+#over{display:none}
+</style>
+</head>
+<body>
+
+<div id="hud">
+ <div class="panel">🏆 SCORE: <span id="score">0</span></div>
+ <div class="panel">❤️ LIVES: <span id="lives">3</span></div>
+</div>
+
+<canvas id="game"></canvas>
+
+<div id="menu" class="screen">
+ <div class="box">
+  <h1>FRUIT SLASH X</h1>
+  <div class="by">GAME BY ASHISH</div>
+  <p>🍉 SLICE • SCORE • SURVIVE 🍊</p>
+  <button onclick="startGame()">▶ START GAME</button>
+  <div class="note">Swipe to slice fruits<br>Mouse / Mobile Touch<br>Avoid the bombs!</div>
+ </div>
+</div>
+
+<div id="over" class="screen">
+ <div class="box">
+  <h1>GAME OVER</h1>
+  <p>YOUR SCORE</p>
+  <h1 id="finalScore">0</h1>
+  <button onclick="startGame()">PLAY AGAIN</button>
+  <div class="note">GAME BY ASHISH</div>
+ </div>
+</div>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+
+let W,H,D;
+let fruits=[],halves=[],particles=[],trail=[];
+let score=0,lives=3,running=false;
+let last=0,spawn=0,previous=null,swiping=false;
+let audio=null;
+
+const bg=new Image();
+bg.src="background.png";
+
+const colors=[
+ ["#ff3030","#ffaaaa"],
+ ["#ff981c","#ffe0a0"],
+ ["#a7d92d","#e9ff9c"],
+ ["#d83ee8","#ffc2ff"],
+ ["#ffda35","#fff2a0"],
+ ["#35c8d0","#b4ffff"]
+];
+
+function resize(){
+ W=innerWidth;H=innerHeight;
+ D=Math.min(devicePixelRatio||1,1.5);
+ canvas.width=W*D;
+ canvas.height=H*D;
+ ctx.setTransform(D,0,0,D,0,0);
+}
+resize();
+window.addEventListener("resize",resize);
+
+function startAudio(){
+ if(!audio){
+  audio=new (window.AudioContext||window.webkitAudioContext)();
+ }
+ if(audio.state==="suspended")audio.resume();
+}
+
+function sound(type){
+ if(!audio)return;
+ const now=audio.currentTime;
+ const osc=audio.createOscillator();
+ const gain=audio.createGain();
+ const filter=audio.createBiquadFilter();
+
+ osc.type=type==="bomb"?"sawtooth":"triangle";
+ osc.frequency.setValueAtTime(type==="bomb"?180:950,now);
+ osc.frequency.exponentialRampToValueAtTime(
+  type==="bomb"?45:220,now+.16
+ );
+ filter.type="lowpass";
+ filter.frequency.value=1800;
+ gain.gain.setValueAtTime(.16,now);
+ gain.gain.exponentialRampToValueAtTime(.001,now+.18);
+
+ osc.connect(filter);
+ filter.connect(gain);
+ gain.connect(audio.destination);
+ osc.start(now);
+ osc.stop(now+.19);
+}
+
+function background(){
+ ctx.fillStyle="#071629";
+ ctx.fillRect(0,0,W,H);
+
+ if(bg.complete&&bg.naturalWidth){
+  let scale=Math.max(W/bg.width,H/bg.height);
+  let iw=bg.width*scale,ih=bg.height*scale;
+  ctx.drawImage(bg,(W-iw)/2,(H-ih)/2,iw,ih);
+ }
+ // Dark overlay: fruits remain clearly visible
+ ctx.fillStyle="rgba(3,15,30,.52)";
+ ctx.fillRect(0,0,W,H);
+
+ // Subtle game lighting
+ let g=ctx.createRadialGradient(W/2,H/2,20,W/2,H/2,Math.max(W,H)*.7);
+ g.addColorStop(0,"rgba(20,90,130,.05)");
+ g.addColorStop(1,"rgba(0,0,0,.42)");
+ ctx.fillStyle=g;
+ ctx.fillRect(0,0,W,H);
+}
+
+function addFruit(){
+ let c=colors[Math.floor(Math.random()*colors.length)];
+ fruits.push({
+  x:60+Math.random()*(W-120),y:H+35,r:25,
+  vx:(Math.random()-.5)*4,
+  vy:-12-Math.random()*4,
+  color:c[0],light:c[1],
+  angle:0,spin:(Math.random()-.5)*.07,
+  bomb:false
+ });
+
+ if(score>=50&&Math.random()<.12){
+  fruits.push({
+   x:Math.random()*(W-80)+40,y:H+30,r:24,
+   vx:(Math.random()-.5)*3,vy:-14,
+   angle:0,spin:.04,bomb:true
+  });
+ }
+}
+
+function drawFruit(f){
+ ctx.save();
+ ctx.translate(f.x,f.y);
+ ctx.rotate(f.angle);
+
+ if(f.bomb){
+  ctx.fillStyle="#202733";
+  ctx.beginPath();ctx.arc(0,0,f.r,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle="#bbb";ctx.lineWidth=3;ctx.stroke();
+  ctx.fillStyle="#ffc33b";ctx.fillRect(8,-31,9,12);
+  ctx.fillStyle="white";ctx.font="bold 25px Arial";
+  ctx.textAlign="center";ctx.fillText("!",0,9);
+ }else{
+  let g=ctx.createRadialGradient(-9,-10,2,0,0,f.r);
+  g.addColorStop(0,f.light);g.addColorStop(1,f.color);
+  ctx.fillStyle=g;
+  ctx.beginPath();ctx.arc(0,0,f.r,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle="#ffffff99";
+  ctx.beginPath();ctx.ellipse(-9,-9,5,9,-.5,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle="#477c27";ctx.fillRect(-2,-f.r-7,5,10);
+ }
+ ctx.restore();
+}
+
+function splash(f){
+ for(let i=0;i<24;i++){
+  let a=Math.random()*Math.PI*2;
+  let s=2+Math.random()*6;
+  particles.push({
+   x:f.x,y:f.y,vx:Math.cos(a)*s,
+   vy:Math.sin(a)*s,
+   life:40,color:f.bomb?"#ffb52e":f.color,
+   size:2+Math.random()*5
+  });
+ }
+}
+
+function cut(f){
+ if(f.bomb){
+  splash(f);
+  sound("bomb");
+  lives=0;
+  endGame();
+  return;
+ }
+
+ for(let side of [-1,1]){
+  halves.push({
+   x:f.x,y:f.y,
+   vx:f.vx+side*(3+Math.random()),
+   vy:f.vy-1.5,
+   r:f.r,color:f.color,
+   side:side,angle:f.angle,
+   spin:side*.09,life:100
+  });
+ }
+ splash(f);
+ sound("slice");
+ score+=10;
+ document.getElementById("score").textContent=score;
+}
+
+function drawHalf(p){
+ ctx.save();
+ ctx.translate(p.x,p.y);
+ ctx.rotate(p.angle);
+ ctx.fillStyle=p.color;
+ ctx.beginPath();
+ if(p.side===-1)ctx.arc(0,0,p.r,Math.PI/2,Math.PI*1.5);
+ else ctx.arc(0,0,p.r,-Math.PI/2,Math.PI/2);
+ ctx.closePath();
+ ctx.fill();
+ ctx.strokeStyle="#ffffffcc";
+ ctx.lineWidth=2;
+ ctx.stroke();
+ ctx.restore();
+}
+
+function segmentDistance(p,a,b){
+ let dx=b.x-a.x,dy=b.y-a.y;
+ let len=dx*dx+dy*dy;
+ let t=len?((p.x-a.x)*dx+(p.y-a.y)*dy)/len:0;
+ t=Math.max(0,Math.min(1,t));
+ return Math.hypot(p.x-a.x-t*dx,p.y-a.y-t*dy);
+}
+
+function swipe(x,y){
+ if(!running)return;
+ let p={x,y,life:11};
+ trail.push(p);
+
+ if(previous){
+  for(let i=fruits.length-1;i>=0;i--){
+   let f=fruits[i];
+   if(segmentDistance(f,previous,p)<f.r+8){
+    fruits.splice(i,1);
+    cut(f);
+    if(!running)break;
+   }
+  }
+ }
+ previous=p;
+}
+
+canvas.addEventListener("pointerdown",e=>{
+ swiping=true;previous=null;
+ swipe(e.clientX,e.clientY);
+});
+canvas.addEventListener("pointermove",e=>{
+ if(swiping)swipe(e.clientX,e.clientY);
+});
+function stopSwipe(){swiping=false;previous=null}
+canvas.addEventListener("pointerup",stopSwipe);
+canvas.addEventListener("pointercancel",stopSwipe);
+canvas.addEventListener("pointerleave",stopSwipe);
+
+function update(dt){
+ spawn+=dt;
+ if(spawn>40){addFruit();spawn=0}
+
+ fruits.forEach(f=>{
+  f.x+=f.vx*dt;
+  f.y+=f.vy*dt;
+  f.vy+=.24*dt;
+  f.angle+=f.spin*dt;
+ });
+
+ fruits=fruits.filter(f=>{
+  if(f.y>H+70){
+   if(!f.bomb){
+    lives--;
+    document.getElementById("lives").textContent=lives;
+    if(lives<=0)endGame();
+   }
+   return false;
+  }
+  return true;
+ });
+
+ halves.forEach(p=>{
+  p.x+=p.vx*dt;
+  p.y+=p.vy*dt;
+  p.vy+=.25*dt;
+  p.angle+=p.spin*dt;
+  p.life-=dt;
+ });
+ halves=halves.filter(p=>p.life>0);
+
+ particles.forEach(p=>{
+  p.x+=p.vx*dt;
+  p.y+=p.vy*dt;
+  p.vy+=.18*dt;
+  p.life-=dt;
+ });
+ particles=particles.filter(p=>p.life>0);
+
+ trail.forEach(p=>p.life-=dt);
+ trail=trail.filter(p=>p.life>0);
+}
+
+function drawEffects(){
+ halves.forEach(drawHalf);
+
+ particles.forEach(p=>{
+  ctx.globalAlpha=Math.min(1,p.life/15);
+  ctx.fillStyle=p.color;
+  ctx.beginPath();
+  ctx.arc(p.x,p.y,p.size,0,Math.PI*2);
+  ctx.fill();
+ });
+ ctx.globalAlpha=1;
+
+ for(let i=1;i<trail.length;i++){
+  let a=trail[i-1],b=trail[i];
+  ctx.beginPath();
+  ctx.moveTo(a.x,a.y);
+  ctx.lineTo(b.x,b.y);
+  ctx.strokeStyle="#bdfaff";
+  ctx.lineWidth=7*i/trail.length;
+  ctx.lineCap="round";
+  ctx.shadowBlur=15;
+  ctx.shadowColor="#00dfff";
+  ctx.stroke();
+ }
+ ctx.shadowBlur=0;
+}
+
+function loop(t){
+ if(!running)return;
+ let dt=Math.min((t-last)/16.67,2);
+ last=t;
+ background();
+ update(dt);
+ fruits.forEach(drawFruit);
+ drawEffects();
+ if(running)requestAnimationFrame(loop);
+}
+
+function startGame(){
+ startAudio();
+ score=0;lives=3;
+ fruits=[];halves=[];particles=[];trail=[];
+ spawn=0;previous=null;
+ running=true;
+ document.getElementById("score").textContent=0;
+ document.getElementById("lives").textContent=3;
+ document.getElementById("menu").style.display="none";
+ document.getElementById("over").style.display="none";
+ last=performance.now();
+ requestAnimationFrame(loop);
+}
+
+function endGame(){
+ running=false;
+ document.getElementById("finalScore").textContent=score;
+ document.getElementById("over").style.display="flex";
+}
+
+// Show your photo on menu too
+function menuBackground(){
+ if(running)return;
+ background();
+ requestAnimationFrame(menuBackground);
+}
+menuBackground();
+
+</script>
+</body>
+</html>
